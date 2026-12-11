@@ -55,7 +55,7 @@ The adapter uses native POST `Play Media` / `Stop Media Slot` commands in a dedi
 
 The worker listens only at `127.0.0.1:3471`. Only `GET /health` is unauthenticated; all other routes require its private Bearer token. The fixed FPP gateway is:
 
-`plugin.php?plugin=fpp-santalink&page=api.php&nopage=1&action=...`
+`plugin.php?plugin=fpp-santalink&page=gateway.php&nopage=1&action=...`
 
 The coordinator uses `X-SantaLink-Token`, allowing a separate FPP Basic-auth header when needed. Browser controls use a short-lived same-origin nonce. Tokens are never printed into HTML, URLs or logs. There is no generic proxy, arbitrary shell endpoint, remote enable action or clear-unknown action.
 

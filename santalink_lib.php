@@ -1,5 +1,5 @@
 <?php
-// Shared helpers for api.php and status.php. Defines functions only; produces no output.
+// Shared helpers for gateway.php and status.php. Defines functions only; produces no output.
 // The private token is read from plugindata and never placed in HTML, URLs or logs.
 const SL_NAME = 'fpp-santalink';
 const SL_MAX_BODY = 700000;
@@ -23,7 +23,7 @@ function sl_config($settings) {
 function sl_log($settings, $msg) {
     $dir = $settings['logDirectory'] ?? '';
     if ($dir === '') return;
-    @file_put_contents($dir . '/plugin-' . SL_NAME . '.log', date('c') . ' api.php ' . $msg . "\n", FILE_APPEND | LOCK_EX);
+    @file_put_contents($dir . '/plugin-' . SL_NAME . '.log', date('c') . ' gateway.php ' . $msg . "\n", FILE_APPEND | LOCK_EX);
 }
 
 // Operator UI nonce: timestamp.random.HMAC(key derived from the token). Short-lived, CSRF-only.

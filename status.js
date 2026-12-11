@@ -4,7 +4,7 @@
   var nonce = root.dataset.nonce;
   function call(action, opts) {
     opts = opts || {};
-    var q = new URLSearchParams({plugin: 'fpp-santalink', page: 'api.php', nopage: '1', action: action});
+    var q = new URLSearchParams({plugin: 'fpp-santalink', page: 'gateway.php', nopage: '1', action: action});
     if (opts.id) q.set('id', opts.id);
     var headers = {'X-SantaLink-Nonce': nonce};
     if (opts.body) headers['Content-Type'] = 'application/json';

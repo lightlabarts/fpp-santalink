@@ -1,5 +1,5 @@
 <?php
-// LAN gateway: plugin.php?plugin=fpp-santalink&page=api.php&nopage=1&action=<action>[&id=..][&after=N]
+// LAN gateway: plugin.php?plugin=fpp-santalink&page=gateway.php&nopage=1&action=<action>[&id=..][&after=N]
 // Fixed action allowlist -> fixed loopback paths. Not a proxy: no caller-supplied URL, host or path.
 // Callers authenticate before any body is read:
 //   coordinator: X-SantaLink-Token (or Authorization Bearer without FPP Basic auth), same private token

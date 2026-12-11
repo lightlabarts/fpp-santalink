@@ -34,3 +34,10 @@ python3() { printf '%s\\0' "$@" >> "$FPP_TEST_COMMAND_LOG"; }
  def test_start_with_bash_common(self):self.check_hook('postStart.sh')
  def test_stop_with_bash_common(self):self.check_hook('preStop.sh')
 if __name__=='__main__':unittest.main()
+
+
+class ReservedApiFilenameTests(unittest.TestCase):
+    def test_gateway_does_not_use_fpp_autoload_entrypoint(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertFalse((root / "api.php").exists(), "FPP automatically includes api.php on every core request")
+        self.assertTrue((root / "gateway.php").is_file())
