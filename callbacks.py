@@ -9,6 +9,6 @@ def main(argv=None):
   print('lifecycle');return 0
  if args[:2]==['--type','lifecycle'] and len(args)==3:
   hook={'startup':'postStart.sh','shutdown':'preStop.sh'}.get(args[2])
-  if hook:return subprocess.run(['/bin/sh',str(Path(__file__).resolve().parent/'scripts'/hook)],check=False).returncode
+  if hook:return subprocess.run(['/bin/bash',str(Path(__file__).resolve().parent/'scripts'/hook)],check=False).returncode
  return 0
 if __name__=='__main__':raise SystemExit(main())

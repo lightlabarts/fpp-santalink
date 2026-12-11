@@ -337,7 +337,7 @@ class Privacy(ServiceCase):
         self.jreq('POST', '/jobs/ticket-0501/cancel'); self.submit('ticket-0502')
         st_code, _r, status_raw = self.request('GET', '/status')
         status = json.loads(status_raw)
-        self.assertEqual(set(status), {'mode', 'real_printing', 'blocked', 'tickets', 'instance_id'})
+        self.assertEqual(set(status), {'mode', 'real_printing', 'blocked', 'tickets', 'instance_id', 'display_ready', 'display_status'})
         self.assertIs(status['real_printing'], False)
         _s, _r, err_raw = self.request('POST', '/jobs', self.job(f'{VISITOR}!'))
         _s, _r, events_raw = self.request('GET', '/events')

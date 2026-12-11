@@ -22,7 +22,7 @@
     ]
   },
   "privacy": {
-    "summary": "Off by default. Your local show server exchanges ticket artwork, anonymous arrivals and status. No camera, microphone or transcripts. Bench printing needs explicit qualification.",
+    "summary": "Off by default. Your local show server supplies synthetic SantaLink video and ticket artwork; the plugin reports anonymous arrivals and status. No camera, microphone or transcripts. Display and printing need explicit qualification.",
     "sends": [
       {
         "to": "http://your Lights on Falcon server on your network",
@@ -52,6 +52,13 @@
         "keptDays": null,
         "canDelete": false,
         "where": "plugindata/fpp-santalink/"
+      },
+      {
+        "what": "live synthetic SantaLink screen frames from your local show server, which may display a first name",
+        "about": "visitors",
+        "keptDays": 0,
+        "canDelete": true,
+        "where": "transient video buffers only; no screen recording"
       }
     ],
     "sensors": [
@@ -73,9 +80,17 @@
       {
         "kind": "core-settings",
         "what": "Copies only its digest-identified silent SantaLink-Welcome.mp4 to media/videos; preserves unowned media."
+      },
+      {
+        "kind": "core-settings",
+        "what": "Only an explicitly selected native-video session pauses the guarded mailbox Standby playlist, adds its own video input/HDMI group and changes five video-sink values. Cleanup removes owned entries, restores captured routing and restarts Standby with its prior repeat flag. No FPP daemon restart."
+      },
+      {
+        "kind": "network",
+        "what": "During an explicitly selected video session, FPP pulls generated video and health from one configured private-IP local server. A private RAM heartbeat reports display readiness; it stores no visitor data."
       }
     ],
     "closedCode": false,
-    "other": "Test release. FPP gateway actions use a private plugin token; browser controls use a same-origin nonce. No HTTP action enables a printer. USB profile identity and qualifications stay private. Printer fingerprints, states and unresolved leases survive payload purge and reinstall; uncertain uninstall retains evidence. No existing Santa, ElevenLabs, helper, playlist, pin binding or firmware changes."
+    "other": "Test release. Fixed authenticated gateway actions cannot enable printing. Private USB profiles and qualified native-video activation are explicit. Issuance fingerprints and unresolved print leases survive purge/reinstall; uncertain uninstall retains evidence. Original UltraSkelly, ElevenLabs, microphone, helpers, GPIO bindings and firmware are unchanged. Only the guarded mailbox video is temporarily handed over during an explicit native session; its original playlist/media files are preserved."
   }
 }

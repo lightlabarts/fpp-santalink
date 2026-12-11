@@ -1,0 +1,15 @@
+{
+  "stream_url": "http://10.9.6.85:3472/live.ts",
+  "source_name": "SantaLink-Live",
+  "group_name": "SantaLink-HDMI",
+  "connector": "HDMI-A-1",
+  "width": 1280,
+  "height": 720,
+  "framerate": 20,
+  "buffer_sec": 0.5,
+  "startup_deadline_s": 30,
+  "stale_after_s": 3,
+  "enabled": false,
+  "display_qualified": false,
+  "neutral_fallback_qualified": false
+}

@@ -1,6 +1,6 @@
 # SantaLink Mailbox & BOCA
 
-**v0.2.0-rc.1 — experimental bench-test release. Disabled by default. Hardware acceptance is not complete.**
+**v0.2.0-rc.3 — experimental bench-test release. Disabled by default. Hardware acceptance is not complete.**
 
 SantaLink adds a mailbox device companion to FPP. Your experience server coordinates the guest flow and artwork; this plugin owns the anonymous input outbox, durable ticket queue and explicitly activated BOCA/FPP playback paths. Existing UltraSkelly, ElevenLabs, microphone, audio/lip sync and globe/twinkle helpers stay unchanged.
 
@@ -45,11 +45,15 @@ For a fictional proof session instead:
 python3 pluginctl.py start --proof --media /home/fpp/media
 ```
 
-## Native FPP playback
+## Native FPP live video
 
-`playbackctl.py --config <private playback.json>` is a **read-only plan**. Use `playback.example.json` as the field checklist. Actual playback requires explicit `--activate --data <own private data>` plus enabled/display/silent-asset qualification flags. Its verified PID/lock allows update, pre-stop and uninstall to stop only this playback worker.
+The mailbox FPP10.5 Play Media path accepts local files and rejects a live HTTP URL. The legacy playbackctl.py path is not a valid live-stream activation on this player. Use the new native_video.py controller, which uses FPP's existing network-video input and HDMI output-group APIs. No core binary, firmware, GPU or boot change is needed.
 
-The adapter uses native POST `Play Media` / `Stop Media Slot` commands in a dedicated background slot and explicit HDMI output. It requires exact media readback before later writes, refuses another owner's media, never changes global volume or playlists, and falls back only in its own slot. Stalled frames count as a failed stream. Recovery is debounced; an ambiguous command is never blindly repeated. Decode quality, connector ownership, glass latency and network-loss fallback must pass on the actual mailbox screen.
+Default invocation is a GET-only plan. An explicit `--bench-seconds 1..60` performs a bounded mailbox-video handoff; persistent `--activate` additionally requires all private enabled/display/neutral-fallback flags to be operator-qualified. The controller checks the exact old Standby playlist/file and idle other slots, captures repeat/routing, and stops only that mailbox playlist. The Pi cannot keep its old1080p decoder and the new720p decoder allocated together. Physical Santa's separate UltraSkelly/voice path is untouched.
+
+It adds one fingerprint-owned native URI source, requires actual nonblank preview content and advancing fresh server frames, then adds one owned HDMI group. The primary sink routing must be enabled for FPP's consumer manager. Cleanup removes owned group/source, restores captured sink values and restarts the original Standby with its captured repeat flag. Concurrent foreign edits are preserved and uncertainty is retained for reconciliation. No arbitrary player, global volume or FPP daemon restart is used.
+
+The private RAM display-readiness heartbeat is qualified only during an accepted persistent session. The production coordinator withholds new ticket intents if that heartbeat is missing, stale or unqualified. Bench/manual printer tests remain distinct. Optical HDMI, receiver latency, network recovery and actual paper are separate acceptance gates; API200 and a nonblank input preview do not prove the physical screen.
 
 ## API
 
@@ -83,7 +87,7 @@ The worker atomically persists submission intent and an exclusive presenter leas
 
 Printed ACK, presented output and removed output are distinct. Only removal for the exact lease holder releases the presenter. A timeout, quiet conversation, restart or purge cannot release it. In-flight/printed/presented jobs recover as unknown after restart; queued jobs recover held, never replayed. The existing USB implementation is single-session and has no retract command.
 
-**Current limitation:** if a presented-only session reaches its evidence timeout without removal, its durable lease stays held. Status-mode behavior and any safe continuing-removal monitor must be qualified before unattended public operation. Unknown output has no automatic administrative clear endpoint.
+The qualified bench factory now keeps the same USB session open to monitor late removal after the initial evidence window, without re-sending or writing status-mode commands. Fake-clock tests cover pickup beyond60s, bounded memory and stop/disconnect holds. Actual unsolicited status and presenter behavior still need physical qualification. Unknown output has no automatic clear endpoint.
 
 ## Privacy and validation
 
@@ -91,7 +95,7 @@ No camera/microphone access, audio recording or transcript ingestion occurs in t
 
 Tests use fake transports/USB adapters and loopback HTTP. They do not open physical printers or contact a live FPP/Santa system. On another development machine/CI, set `SANTALINK_QA_DIR` and `SANTALINK_ARTIFACT_DIR` to existing temporary parent directories before `python3 -m unittest discover -s tests -v`. The GitHub workflow does this automatically.
 
-Passing automated tests is not physical acceptance. Read-only FPP 10.5 command/output capability was verified, but no live playback or BOCA test is represented as completed.
+Passing automated tests is not physical acceptance. Actual local-file playback and an exclusive native-input/HDMI configuration handoff were bench exercised, with Standby restored. Optical HDMI and BOCA acceptance are not represented as completed.
 
 License: GPL-3.0-or-later. See `LICENSE`.
 

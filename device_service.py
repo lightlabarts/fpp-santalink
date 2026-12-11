@@ -25,6 +25,7 @@ from ticket_queue import (TicketQueue, QueueError, KeyConflict, Blocked, NotFoun
 from svg_guard import validate_svg, UnsafeSvg
 import usb_transport as ut                      # importing opens nothing; only open_session() touches a device
 from printer_worker import PrinterWorker
+import video_health                             # importing performs no I/O; read_status() never raises
 
 NAME = 'fpp-santalink'
 MODE_HOLD, MODE_PROOF, MODE_BENCH = 'qualification_hold', 'proof', 'bench_print'
@@ -203,10 +204,13 @@ def _keys(body, required, optional=()):
 
 class DeviceApp:
     def __init__(self, data_dir, proof_dir, proof_mode=False, clock=time.time, *, bench_print=False,
-                 printer_profile=None, transport=None, monotonic=time.monotonic, start_worker=True):
+                 printer_profile=None, transport=None, monotonic=time.monotonic, start_worker=True,
+                 display_reader=None):
         """transport is injectable for tests. It is used only when bench_print is the literal
         True AND printer_profile validates AND transport.enabled is True; otherwise it is
-        never touched (no worker exists, so open_session() can never be called)."""
+        never touched (no worker exists, so open_session() can never be called).
+        display_reader(data_dir) -> {'display_ready', 'code', 'age_s'} is injectable for tests;
+        the default is the fixed-path, fail-closed video_health.read_status."""
         if proof_mode and bench_print:
             raise ConfigError('--proof and --bench-print are mutually exclusive')
         self.bench_print = bench_print is True
@@ -224,6 +228,9 @@ class DeviceApp:
         self.worker = None
         self.data_dir, self.proof_dir = Path(data_dir), Path(proof_dir)
         self.proof_mode, self.clock = bool(proof_mode), clock
+        # The native video worker's exact --data argument is this folder's resolved path.
+        self._display_data = str(self.data_dir.resolve())
+        self._display_reader = display_reader or video_health.read_status
         cfg = load_config(self.data_dir)
         self._token = cfg['api_token'].encode()
         self.instance_id = cfg['instance_id']
@@ -266,10 +273,28 @@ class DeviceApp:
             return False
         return hmac.compare_digest(header[7:].encode('utf-8', 'replace'), self._token)
 
+    def display_status(self):
+        """Separate from printing: never changes mode, real_printing or queue eligibility.
+        Fixed code and age only; any reader problem is reported as not ready."""
+        try:
+            r = self._display_reader(self._display_data)
+        except Exception:
+            r = None
+        if not isinstance(r, dict):
+            return False, {'code': 'unavailable', 'age_s': None}
+        code = r.get('code') if r.get('code') in video_health.CODES else 'unavailable'
+        age = r.get('age_s')
+        if type(age) not in (int, float) or age != age or not 0 <= age <= 3600:
+            age = None
+        ready = r.get('display_ready') is True and code == video_health.OK
+        return ready, {'code': code, 'age_s': age}
+
     def status(self):
+        ready, detail = self.display_status()    # RAM read outside the queue lock
         with self.lock:
             st = {'mode': self.mode, 'real_printing': self.physical,
-                  'blocked': self.queue.blocked(), 'tickets': self.queue.list(), 'instance_id': self.instance_id}
+                  'blocked': self.queue.blocked(), 'tickets': self.queue.list(), 'instance_id': self.instance_id,
+                  'display_ready': ready, 'display_status': detail}
             if self.physical:   # opaque ids and fixed codes only; never payload or profile identity
                 st['printer'] = {'block_reason': self.queue.block_reason(), 'presenter_lease_job': self.queue.lease_job(),
                                  'readback_qualification': ut.READBACK_QUALIFICATION}
