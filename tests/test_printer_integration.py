@@ -312,7 +312,7 @@ class Disabled(Base):
             ctor.assert_not_called()
             write(PROFILE_JSON)
             ds.build_bench_transport(path)
-            ctor.assert_called_once_with(PROFILE, enabled=True)
+            ctor.assert_called_once_with(PROFILE, enabled=True, await_removal=True)
         write(PROFILE_JSON, 0o644)
         if os.stat(path).st_mode & 0o077:      # the share honours mode bits (as test_device_service assumes)
             with self.assertRaises(ds.ConfigError): ds.load_printer_profile(path)
@@ -545,6 +545,97 @@ class Presenter(Base):
         self.assertFalse(self.app.queue.record_evidence('fgl-pres-a001', EV_REMOVED))
         self.assertEqual(self.lease(), 'fgl-pres-b001')
         self.assertEqual(self.ticket('fgl-pres-b001')['status'], 'presented')
+
+
+# --- opt-in removal monitor (real transport, MonitorOs fake clock) -------------------------------------
+def monitor_transport(fake):
+    return ut.BocaUsbTransport(PROFILE, enabled=True, os_adapter=fake, status_timeout=5, write_timeout=10,
+                               evidence_timeout=60, drain_window=0.2, settle_window=0.2, await_removal=True)
+
+
+class RemovalMonitor(Base):
+    def test_late_removal_releases_exact_lease_without_second_send(self):
+        key = 'mon-late-0001'
+        fake = tut.MonitorOs(); start = fake.now
+        fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17'), (110.0, b'\x16')]
+        self.restart(transport=monitor_transport(fake))
+        self.submit(key)
+        during = []
+
+        def at_90s():                                          # runs on the worker thread, mid-wait
+            during.append((self.ticket(key)['status'], self.lease(), self.app.status()['blocked'],
+                           self.app.status()['printer']['block_reason'], fake.write_attempts))
+            during.append(self.app.worker.run_once())          # no re-entry: one physical job
+            during.append(self.app.queue.next_physical(self.mono()))
+            try: self.submit('mon-late-0002')
+            except ds.HttpError as e: during.append((e.status, e.code))
+        fake.hooks.append((start + 90, at_90s))
+        self.assertEqual(self.run_worker(), ut.REMOVED)
+        writes_at_90 = during[0][4]
+        self.assertEqual(during, [('presented', key, True, 'presenter_occupied', writes_at_90), None, None,
+                                  (423, 'presenter_occupied')])
+        self.assertEqual(fake.write_attempts, writes_at_90)   # nothing written while waiting
+        t = self.ticket(key)
+        self.assertEqual((t['status'], t['reason'], t['evidence']['removed']), ('removed', 'removal_observed', True))
+        self.assertIsNone(self.lease())
+        self.assertEqual(fake.payload_bytes(), PAYLOAD)
+        self.assertIsNone(self.run_worker())
+        self.assertEqual(self.submit('mon-late-0002')[0], 201)  # only the exact removal frees the presenter
+
+    def test_stop_while_waiting_keeps_lease_and_restart_is_unknown(self):
+        key = 'mon-stop-0001'
+        fake = tut.MonitorOs(); start = fake.now
+        fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17')]
+        self.restart(transport=monitor_transport(fake))
+        self.submit(key)
+        out = []
+        th = threading.Thread(target=lambda: out.append(self.run_worker()), daemon=True); th.start()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and fake.now - start < 120:
+            time.sleep(0.01)
+        self.assertGreaterEqual(fake.now - start, 120)          # well past the 60s window
+        self.assertEqual((self.ticket(key)['status'], self.lease()), ('presented', key))
+        self.assertTrue(self.app.worker.stop())                 # invokes transport.request_stop()
+        th.join(5); self.assertFalse(th.is_alive())
+        self.assertEqual(out, [ut.PRESENTED])
+        t = self.ticket(key)
+        self.assertEqual((t['status'], t['reason'], self.lease()), ('presented', 'monitor_stopped', key))
+        self.http_err(423, 'presenter_occupied', self.submit, 'mon-stop-0002')
+        self.restart()
+        self.assertEqual((self.ticket(key)['status'], self.ticket(key)['reason'], self.lease()),
+                         ('unknown', 'restart_in_flight', key))
+        self.http_err(423, 'output_uncertain', self.submit, 'mon-stop-0002')
+        self.assertEqual(fake.payload_bytes(), PAYLOAD)
+
+    def test_disconnect_while_waiting_unknown_survives_restart(self):
+        key = 'mon-disc-0001'
+        fake = tut.MonitorOs(); start = fake.now
+        fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17')]
+        fake.hooks.append((start + 100, lambda: setattr(fake, 'disconnected', True)))
+        self.restart(transport=monitor_transport(fake))
+        self.submit(key)
+        self.assertEqual(self.run_worker(), ut.UNKNOWN)
+        t = self.ticket(key)
+        self.assertEqual((t['status'], t['reason'], self.lease()), ('unknown', 'disconnected', key))
+        self.restart(transport=monitor_transport(tut.MonitorOs()))
+        self.assertEqual((self.ticket(key)['status'], self.lease()), ('unknown', key))
+        self.assertTrue(self.app.status()['blocked'])
+        self.assertIsNone(self.run_worker())
+        self.http_err(423, 'output_uncertain', self.submit, 'mon-disc-0002')
+        self.assertEqual(fake.payload_bytes(), PAYLOAD)
+
+    def test_worker_stop_requests_transport_stop_and_refuses_unsent_job(self):
+        key = 'mon-pre-00001'
+        fake = tut.MonitorOs()
+        transport = monitor_transport(fake)
+        self.restart(transport=transport)
+        self.submit(key)
+        self.assertTrue(self.app.worker.stop())
+        self.assertTrue(transport.stop_requested)
+        self.assertEqual(self.app.worker.run_once(), 'refused')   # direct call after stop: definite refusal
+        t = self.ticket(key)
+        self.assertEqual((t['status'], t['reason'], t['payload_retained']), ('held', 'stop_requested', True))
+        self.assertIsNone(self.lease()); self.assertEqual(bytes(fake.rx), b'')
 
 
 # --- restart -----------------------------------------------------------------------------------------

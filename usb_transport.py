@@ -55,14 +55,34 @@ Outcomes (TicketResult.outcome):
   For a printed-only or presented-only timeout, the presenter lease stays held.
   'Accepted' bytes are bytes the kernel took, not bytes the printer printed.
 
+Opt-in removal monitor (await_removal=True; default False keeps the bounded contract above):
+  * Selected only by device_service.build_bench_transport for an operator-qualified bench
+    profile. It requires evidence_query_interval=None: nothing at all is written after the
+    payload (no <S92>, no resend, reset, retract, firmware or status-mode command).
+  * When the evidence window ends with exact printed (0x06) or presented (0x17) evidence,
+    no unknown code and no removal, the same session keeps the descriptor and keeps
+    reading: at most one read of READ_CHUNK bytes per removal_poll_interval (>= 0.25s,
+    so <= 4 reads/s) until 0x16-after-0x17, an unknown code, a disconnect/read error,
+    request_stop(), or a stalled clock. Elapsed time, 0x41 good or 0x0F never imply removal.
+  * Bytes read while monitoring are folded into bounded summaries (a fixed tail plus
+    per-code counts, at most 256 keys); they never consume the 256-byte session budget
+    and MAX_IO_STEPS does not bound or end the monitor (it still bounds the window).
+  * request_stop() (called by PrinterWorker.stop) refuses a ticket that has not reached
+    intent, and ends a monitor promptly with reason 'monitor_stopped' and the evidence
+    seen so far (printed/presented/unknown). The lease is never releasable on stop.
+  * Changed evidence is streamed through on_evidence while monitoring, so the queue
+    and HTTP status show 'presented' for the whole wait.
+  This does not qualify a physical BOCA's status mode, unsolicited status or presenter.
+
 Deliberately absent: device enumeration/auto-selection, chmod/udev/package/
-kernel/module changes, status-mode changes, retract, automatic resend, looping,
+kernel/module changes, status-mode changes, retract, automatic resend, write loops,
 queueing a second ticket, and any recovery or clear-unknown feature.
 Logs and exceptions carry fixed reason codes, outcome and byte counts only.
 They never include the job id, digest, payload, names or callback messages.
 """
 from __future__ import annotations
 
+import collections
 import hashlib
 import logging
 import math
@@ -92,6 +112,10 @@ MAX_PAYLOAD_BYTES = 800_000
 USBLP_MAJOR = 180               # Linux USB_MAJOR; usblp minor == N for lpN (bench-verify)
 MAX_SYSFS_ANCESTORS = 3
 ATTR_LIMIT = 256
+MIN_REMOVAL_POLL = 0.25         # opt-in monitor: at most 4 reads per second
+MONITOR_TAIL = 32               # most recent monitor bytes kept in TicketResult.evidence_codes
+MONITOR_COUNT_CAP = 1_000_000   # per-code counter saturates; the dict has at most 256 keys
+MONITOR_STALL_LIMIT = 1000      # consecutive monitor iterations without clock progress -> unknown
 
 ST_GOOD, ST_LOW_PAPER, ST_PRINTED_ACK = 0x41, 0x0F, 0x06
 ST_TICKET_WAITING, ST_TICKET_REMOVED = 0x17, 0x16
@@ -186,6 +210,7 @@ class TicketResult:
     lease_releasable: bool = False
     paper_ambiguous: bool = False
     readback_qualification: str = READBACK_QUALIFICATION
+    monitor_counts: tuple = ()             # opt-in monitor only: sorted (code, saturating count)
 
     @property
     def definitely_no_ticket_bytes(self):
@@ -215,15 +240,25 @@ def validate_fgl_payload(payload, profile):
             and h <= int(profile.stock_length_mm * profile.dpi / 25.4))
 
 
+def _fold_presenter(seen_waiting, state, b):
+    """One step of the presenter state machine; 0x16 counts only after a 0x17."""
+    if b == ST_TICKET_WAITING:
+        return True, 'waiting'
+    if b == ST_TICKET_REMOVED and seen_waiting:
+        return seen_waiting, 'removed'
+    return seen_waiting, state
+
+
 def _presenter_state(codes):
     """Last presenter byte in order: 'waiting', 'removed' (only if a 0x17 came first) or None."""
     seen_waiting, state = False, None
     for b in codes:
-        if b == ST_TICKET_WAITING:
-            seen_waiting, state = True, 'waiting'
-        elif b == ST_TICKET_REMOVED:
-            state = 'removed' if seen_waiting else state
+        seen_waiting, state = _fold_presenter(seen_waiting, state, b)
     return state
+
+
+def _unknown_codes(codes):
+    return tuple(sorted({b for b in codes if b not in KNOWN_STATUS}))
 
 
 # --- OS adapter --------------------------------------------------------------------
@@ -253,6 +288,10 @@ class LinuxOsAdapter:
     def write(self, fd, data): return os.write(fd, data)
     def monotonic(self): return time.monotonic()
 
+    def pause(self, seconds, stop):
+        """Pacing for the opt-in monitor; returns early when stop (threading.Event) is set."""
+        stop.wait(max(0.0, seconds))
+
     def wait(self, fd, writable, timeout):
         p = select.poll()
         p.register(fd, select.POLLOUT if writable else select.POLLIN)
@@ -274,7 +313,7 @@ def _bounded(name, v, lo, hi):
 class BocaUsbTransport:
     def __init__(self, profile=None, *, enabled=False, os_adapter=None, status_timeout=5.0,
                  write_timeout=30.0, evidence_timeout=60.0, drain_window=0.25, settle_window=0.25,
-                 evidence_query_interval=None):
+                 evidence_query_interval=None, await_removal=False, removal_poll_interval=MIN_REMOVAL_POLL):
         self._enabled = enabled is True           # only the literal True enables
         self._profile = profile
         self._os = os_adapter if os_adapter is not None else LinuxOsAdapter()
@@ -287,11 +326,28 @@ class BocaUsbTransport:
         # configured mode is a hardware qualification gate. None means passive only.
         self.evidence_query_interval = (None if evidence_query_interval is None else
                                         _bounded('evidence_query_interval', evidence_query_interval, 1, 60))
+        # Opt-in removal monitor; only the literal True selects it. Read-only after the payload,
+        # so it cannot be combined with post-payload <S92> polling.
+        self.await_removal = await_removal is True
+        self.removal_poll_interval = _bounded('removal_poll_interval', removal_poll_interval, MIN_REMOVAL_POLL, 60)
+        if self.await_removal and self.evidence_query_interval is not None:
+            raise ValueError('await_removal is read-only after the payload; evidence_query_interval must be None')
+        self._stop = threading.Event()
         self._busy = threading.Lock()
 
     @property
     def enabled(self):
         return self._enabled
+
+    @property
+    def stop_requested(self):
+        return self._stop.is_set()
+
+    def request_stop(self):
+        """Terminal. Refuses any ticket not yet at intent and ends an opt-in monitor promptly.
+        It never truncates or retries a payload whose intent is already committed, never
+        releases a lease, and sends nothing to the device."""
+        self._stop.set()
 
     def open_session(self):
         if not self._enabled:
@@ -391,6 +447,7 @@ class TicketSession:
         self._t, self._os, self._fd, self._p = transport, transport._os, fd, profile
         self._budget = MAX_STATUS_BYTES
         self._used = self._closed = False
+        self._reported = None
 
     def __enter__(self):
         return self
@@ -433,10 +490,14 @@ class TicketSession:
         if not validate_fgl_payload(payload, self._p):
             return self._refuse('invalid_payload', plen, ())
         digest = hashlib.sha256(payload).hexdigest()
+        if self._t._stop.is_set():                      # stopping: not even a status query
+            return self._refuse('stop_requested', plen, ())
         pre = []
         reason = self._preflight(pre)
         if reason:
             return self._refuse(reason, plen, pre)
+        if self._t._stop.is_set():                      # last check before committing intent
+            return self._refuse('stop_requested', plen, pre)
         try:
             ok = on_intent(job_id, digest)
         except Exception:
@@ -482,27 +543,22 @@ class TicketSession:
     def _observe(self, sent, plen, pre, on_evidence=None):
         t, os_ = self._t, self._os
         post = []
-        reported = None
+        self._reported = None
+        stoppable = t.await_removal              # default mode keeps the original bounded window
         deadline = os_.monotonic() + t.evidence_timeout
         interval = t.evidence_query_interval
         next_query = os_.monotonic() + interval if interval else None
         for _ in range(MAX_IO_STEPS):
+            if stoppable and t._stop.is_set():
+                return self._result(sent, plen, pre, post, ST_PRINTED_ACK in post, ST_TICKET_WAITING in post,
+                                    _presenter_state(post), _unknown_codes(post), stopped=True)
             seg = min(deadline, os_.monotonic() + 0.25, next_query if next_query else deadline)
             data, err = self._collect(seg, stop=lambda buf: _presenter_state(post + list(buf)) == 'removed')
             post.extend(data)
             if err:
                 return self._unknown(err, sent, plen, pre, post)
-            evidence = (ST_PRINTED_ACK in post, _presenter_state(post), tuple(sorted({b for b in post if b not in KNOWN_STATUS})))
-            if on_evidence is not None and evidence != reported and post:
-                payload = {'printed_ack': evidence[0], 'presenter_waiting': evidence[1] == 'waiting',
-                           'presenter_removed': evidence[1] == 'removed', 'unknown_codes': evidence[2]}
-                try:
-                    recorded = on_evidence(payload)
-                except Exception:
-                    recorded = False
-                if recorded is not True:
-                    return self._unknown('evidence_not_recorded', sent, plen, pre, post)
-                reported = evidence
+            if post and not self._report(on_evidence, ST_PRINTED_ACK in post, _presenter_state(post), _unknown_codes(post)):
+                return self._unknown('evidence_not_recorded', sent, plen, pre, post)
             if _presenter_state(post) == 'removed':
                 break
             now = os_.monotonic()
@@ -515,24 +571,108 @@ class TicketSession:
                 next_query = os_.monotonic() + interval
         else:
             return self._unknown('io_step_limit', sent, plen, pre, post)
-        unknown = tuple(sorted({b for b in post if b not in KNOWN_STATUS}))
-        state = _presenter_state(post)
-        printed = ST_PRINTED_ACK in post
-        presented = ST_TICKET_WAITING in post
+        printed, presented = ST_PRINTED_ACK in post, ST_TICKET_WAITING in post
+        state, unknown = _presenter_state(post), _unknown_codes(post)
+        if t.await_removal and not unknown and state != 'removed' and (printed or presented):
+            return self._await_removal(sent, plen, pre, post, on_evidence)
+        return self._result(sent, plen, pre, post, printed, presented, state, unknown)
+
+    def _await_removal(self, sent, plen, pre, post, on_evidence):
+        """Opt-in, read-only continuation of the window in the same session: wait for the exact
+        removal of this session's one ticket. Never writes. Ends only on removal (0x16 after
+        0x17), an unknown code, a disconnect/read error, a callback failure, request_stop() or
+        a stalled clock. All monitor state is bounded regardless of how long it runs."""
+        t, os_ = self._t, self._os
+        printed, presented = ST_PRINTED_ACK in post, ST_TICKET_WAITING in post
+        seen_waiting, state = False, None
+        for b in post:
+            seen_waiting, state = _fold_presenter(seen_waiting, state, b)
+        unknown, counts = set(), {}
+        tail = collections.deque(maxlen=MONITOR_TAIL)
+        pause = getattr(os_, 'pause', None)
+        interval = t.removal_poll_interval
+        last, stalls = os_.monotonic(), 0
+
+        def finish(**kw):
+            codes = list(post) + list(tail)
+            return self._result(sent, plen, pre, codes, printed, presented, state, tuple(sorted(unknown)),
+                                counts=tuple(sorted(counts.items())), **kw)
+        log.info('usb monitor awaiting removal')
+        while True:
+            if t._stop.is_set():
+                return finish(stopped=True)
+            w = os_.wait(self._fd, False, interval)
+            if w == HANGUP:
+                return finish(error='disconnected')
+            if w == READY:
+                try:
+                    chunk = bytes(os_.read(self._fd, READ_CHUNK) or b'')[:READ_CHUNK]
+                except BlockingIOError:
+                    chunk = b''
+                except OSError:
+                    return finish(error='disconnected')
+                for b in chunk:
+                    counts[b] = min(counts.get(b, 0) + 1, MONITOR_COUNT_CAP)
+                    tail.append(b)
+                    if b not in KNOWN_STATUS:
+                        unknown.add(b)
+                    printed = printed or b == ST_PRINTED_ACK
+                    presented = presented or b == ST_TICKET_WAITING
+                    seen_waiting, state = _fold_presenter(seen_waiting, state, b)
+                if chunk and not self._report(on_evidence, printed, state, tuple(sorted(unknown))):
+                    return finish(error='evidence_not_recorded')
+                if unknown or state == 'removed':
+                    return finish()
+                # Pace from the completed read, not the preceding poll: a short wait
+                # followed by an immediate next poll must not squeeze five reads into 1 s.
+                rest = interval
+                if rest > 0:                             # at most one read per interval
+                    if pause is not None:
+                        pause(rest, t._stop)
+                    else:
+                        t._stop.wait(rest)
+            now = os_.monotonic()
+            if now > last:
+                last, stalls = now, 0
+            else:
+                stalls += 1
+                if stalls > MONITOR_STALL_LIMIT:
+                    return finish(error='monitor_stalled')
+
+    def _report(self, on_evidence, printed, state, unknown):
+        """Stream changed evidence; True when unchanged or durably recorded (exactly True)."""
+        evidence = (printed, state, unknown)
+        if on_evidence is None or evidence == self._reported:
+            return True
+        payload = {'printed_ack': printed, 'presenter_waiting': state == 'waiting',
+                   'presenter_removed': state == 'removed', 'unknown_codes': unknown}
+        try:
+            recorded = on_evidence(payload)
+        except Exception:
+            recorded = False
+        if recorded is not True:
+            return False
+        self._reported = evidence
+        return True
+
+    @staticmethod
+    def _result(sent, plen, pre, codes, printed, presented, state, unknown, *, stopped=False, error=None, counts=()):
         removed = state == 'removed'
-        if unknown:
+        if error:
+            outcome, reason = UNKNOWN, error
+        elif unknown:
             outcome, reason = UNKNOWN, 'unknown_status'
         elif removed:
             outcome, reason = REMOVED, 'removal_observed'
         elif presented:
-            outcome, reason = PRESENTED, 'removal_not_observed'
+            outcome, reason = PRESENTED, 'monitor_stopped' if stopped else 'removal_not_observed'
         elif printed:
-            outcome, reason = PRINTED, 'presentation_not_observed'
+            outcome, reason = PRINTED, 'monitor_stopped' if stopped else 'presentation_not_observed'
         else:
-            outcome, reason = UNKNOWN, 'no_evidence'
-        return TicketResult(outcome, reason, True, sent, plen, tuple(pre), tuple(post), unknown,
+            outcome, reason = UNKNOWN, 'monitor_stopped' if stopped else 'no_evidence'
+        return TicketResult(outcome, reason, True, sent, plen, tuple(pre), tuple(codes), tuple(unknown),
                             printed, presented, removed, lease_releasable=(outcome == REMOVED),
-                            paper_ambiguous=outcome == UNKNOWN)
+                            paper_ambiguous=outcome == UNKNOWN, monitor_counts=tuple(counts))
 
     # -- results --
     @staticmethod

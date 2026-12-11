@@ -43,11 +43,24 @@ class PrinterWorker:
             self._thread.start()
 
     def stop(self, timeout=5.0):
+        """Stop the loop and ask the transport (when it supports request_stop) to refuse any
+        ticket not yet at intent and to end an opt-in removal monitor promptly. Nothing is
+        sent, truncated or released: the in-flight job is finished from the evidence seen,
+        so a presenter lease stays held and restart recovery marks it unknown."""
         self._stop.set(); self._wake.set()
+        request_stop = getattr(self.transport, 'request_stop', None)
+        if callable(request_stop):
+            try:
+                request_stop()
+            except Exception as e:   # never a traceback: fixed code only
+                log.error('printer transport stop failed %s', type(e).__name__)
         t = self._thread
         if t is not None:
             t.join(timeout)
         return t is None or not t.is_alive()
+
+    def close(self, timeout=5.0):
+        return self.stop(timeout)
 
     def wake(self):
         self._wake.set()

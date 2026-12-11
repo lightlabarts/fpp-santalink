@@ -531,5 +531,241 @@ class StreamingEvidence(unittest.TestCase):
         self.assertFalse(result.lease_releasable)
         self.assertEqual(fake.payload_bytes(),PAYLOAD)
 
+
+# --- opt-in removal monitor (fake monotonic clock; never waits in real time) ---------------
+class MonitorOs(FakeOs):
+    """FakeOs plus timed hooks, an optional periodic status stream, read timestamps and a
+    fake-clock pause. Every wait/pause advances the fake clock; nothing sleeps for real."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.hooks = []                 # (time, fn) run once when the fake clock reaches time
+        self.periodic = None            # (start, period, bytes, end)
+        self._next_emit = None
+        self.read_times, self.pauses = [], 0
+
+    def stream(self, start, period, data, end):
+        self.periodic, self._next_emit = (start, period, data, end), start
+
+    def _run_hooks(self):
+        due = sorted((h for h in self.hooks if h[0] <= self.now), key=lambda h: h[0])
+        self.hooks = [h for h in self.hooks if h[0] > self.now]
+        for _t, fn in due: fn()
+
+    def _deliver(self):
+        super()._deliver()
+        if self.periodic:
+            _s, period, data, end = self.periodic
+            while self._next_emit <= min(self.now, end):
+                self.inbox += data; self._next_emit += period
+
+    def _next_event(self):
+        c = [s[0] for s in self.scheduled] + [h[0] for h in self.hooks]
+        if self.periodic and self._next_emit <= self.periodic[3]: c.append(self._next_emit)
+        return min(c, default=None)
+
+    def wait(self, fd, writable, timeout):
+        self._run_hooks()
+        if writable or self.disconnected: return super().wait(fd, writable, timeout)
+        self.calls.append('wait_r'); assert fd == self.FD and timeout >= 0
+        self._deliver()
+        if self.inbox: return ut.READY
+        nxt = self._next_event()
+        if nxt is not None and nxt <= self.now + timeout:
+            self.now = max(self.now, nxt); self._run_hooks()
+        else:
+            self.now += timeout; self._run_hooks()
+        if self.disconnected: return ut.HANGUP
+        self._deliver()
+        return ut.READY if self.inbox else ut.TIMEOUT
+
+    def read(self, fd, n):
+        self.read_times.append(self.now)
+        return super().read(fd, n)
+
+    def pause(self, seconds, stop):
+        self.pauses += 1
+        end = self.now + seconds
+        while not stop.is_set():
+            nxt = min((h[0] for h in self.hooks), default=None)
+            if nxt is None or nxt > end: break
+            self.now = max(self.now, nxt); self._run_hooks()
+        if not stop.is_set(): self.now = end
+
+
+def monitor(fake, **kw):
+    return transport(fake, await_removal=True, **kw)
+
+
+def monitor_run(fake, on_evidence=None, t=None):
+    t = t or monitor(fake); intent = Intent(fake)
+    with t.open_session() as s:
+        return s.print_ticket(JOB, PAYLOAD, intent, on_evidence=on_evidence), intent
+
+
+def max_reads_per_second(times):
+    """Most reads in any 1-second window (sliding, linear; 1us tolerance for float pacing)."""
+    best = j = 0
+    for i, x in enumerate(times):
+        while times[j] <= x - 1.0 + 1e-6: j += 1
+        best = max(best, i - j + 1)
+    return best
+
+
+class RemovalMonitor(unittest.TestCase):
+    def test_fast_removal_unchanged_in_opt_in_mode(self):
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17'), (5.0, b'\x16')]
+        start = fake.now
+        res, intent = monitor_run(fake)
+        self.assertEqual((res.outcome, res.reason), (ut.REMOVED, 'removal_observed'))
+        self.assertTrue(res.lease_releasable); self.assertLess(fake.now - start, 30)
+        self.assertEqual(fake.pauses, 0); self.assertEqual(res.monitor_counts, ())   # monitor never entered
+        self.assertEqual(fake.payload_bytes(), PAYLOAD); self.assertEqual(len(intent.calls), 1)
+
+    def test_removal_after_100s_releases_without_second_payload_or_writes(self):
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17'), (100.0, b'\x16')]
+        writes = []
+        fake.hooks.append((fake.now + 45, lambda: writes.append(fake.write_attempts)))
+        events = []
+        start = fake.now
+        res, intent = monitor_run(fake, on_evidence=lambda e: events.append(dict(e)) or True)
+        self.assertEqual((res.outcome, res.reason), (ut.REMOVED, 'removal_observed'))
+        self.assertTrue(res.removed); self.assertTrue(res.lease_releasable); self.assertFalse(res.paper_ambiguous)
+        self.assertGreaterEqual(fake.now - start, 100); self.assertLess(fake.now - start, 102)
+        self.assertEqual(fake.payload_bytes(), PAYLOAD); self.assertEqual(len(intent.calls), 1)
+        self.assertEqual(fake.write_attempts, writes[0])          # read-only after the payload
+        self.assertTrue(events[-1]['presenter_removed'])
+        self.assertEqual(fake.closed, [FakeOs.FD])                # one session, closed once at the end
+
+    def test_waiting_beyond_window_stays_presented_until_stop(self):
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17')]
+        t = monitor(fake); start = fake.now
+        events, seen = [], []
+
+        def record(e): events.append((fake.now - start, dict(e))); return True
+        fake.hooks.append((start + 90, lambda: seen.append(('open', FakeOs.FD not in fake.closed))))
+        fake.hooks.append((start + 150, t.request_stop))
+        res, _ = monitor_run(fake, on_evidence=record, t=t)
+        self.assertEqual(seen, [('open', True)])                  # same session still held at 90s
+        self.assertEqual((res.outcome, res.reason), (ut.PRESENTED, 'monitor_stopped'))
+        self.assertFalse(res.lease_releasable); self.assertFalse(res.removed)
+        self.assertTrue(any(e['presenter_waiting'] for _t, e in events))
+        self.assertFalse(any(e['presenter_removed'] for _t, e in events))
+        self.assertLess(fake.now - (start + 150), 1.0)            # prompt termination
+        self.assertEqual(fake.payload_bytes(), PAYLOAD)
+
+    def test_stop_during_window_and_before_intent(self):
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17')]
+        t = monitor(fake); start = fake.now
+        fake.hooks.append((start + 10, t.request_stop))
+        res, _ = monitor_run(fake, t=t)
+        self.assertEqual((res.outcome, res.reason, res.lease_releasable), (ut.PRESENTED, 'monitor_stopped', False))
+        self.assertLess(fake.now - start, 12)
+        fake2 = MonitorOs(); t2 = monitor(fake2); t2.request_stop()
+        res2, intent2 = monitor_run(fake2, t=t2)
+        self.assertEqual((res2.outcome, res2.reason), (ut.REFUSED, 'stop_requested'))
+        self.assertEqual(intent2.calls, []); self.assertEqual(bytes(fake2.rx), b'')
+
+    def test_stop_never_truncates_an_intended_payload(self):
+        fake = MonitorOs(); fake.write_plan = [len(ut.STATUS_QUERY), 30, 'eagain', 30]
+        fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17')]
+        t = monitor(fake)
+
+        def intent(job, digest):
+            t.request_stop(); return True                         # stop arrives after intent commits
+        with t.open_session() as s:
+            res = s.print_ticket(JOB, PAYLOAD, intent)
+        self.assertEqual(fake.payload_bytes(), PAYLOAD)           # whole payload, once
+        self.assertEqual(res.reason, 'monitor_stopped'); self.assertFalse(res.lease_releasable)
+
+    def test_disconnect_while_waiting_is_unknown(self):
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17')]
+        fake.hooks.append((fake.now + 100, lambda: setattr(fake, 'disconnected', True)))
+        res, _ = monitor_run(fake)
+        self.assertEqual((res.outcome, res.reason), (ut.UNKNOWN, 'disconnected'))
+        self.assertTrue(res.presented); self.assertFalse(res.lease_releasable); self.assertTrue(res.paper_ambiguous)
+
+    def test_unknown_code_while_waiting_is_unknown(self):
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17'), (90.0, b'\x99\x16')]
+        res, _ = monitor_run(fake)
+        self.assertEqual((res.outcome, res.reason, res.unknown_codes), (ut.UNKNOWN, 'unknown_status', (0x99,)))
+        self.assertFalse(res.lease_releasable)
+
+    def test_good_status_and_removed_without_waiting_never_release(self):
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (80.0, b'\x41\x16\x0f\x41')]
+        t = monitor(fake); fake.hooks.append((fake.now + 400, t.request_stop))
+        res, _ = monitor_run(fake, t=t)
+        self.assertEqual((res.outcome, res.reason), (ut.PRINTED, 'monitor_stopped'))
+        self.assertFalse(res.removed); self.assertFalse(res.lease_releasable)
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (70.0, b'\x17'), (95.0, b'\x16')]
+        res, _ = monitor_run(fake)                                # 0x17 first seen while monitoring
+        self.assertEqual(res.outcome, ut.REMOVED); self.assertTrue(res.presented)
+
+    def test_no_evidence_still_ends_at_window(self):
+        fake = MonitorOs(); start = fake.now
+        res, _ = monitor_run(fake)
+        self.assertEqual((res.outcome, res.reason), (ut.UNKNOWN, 'no_evidence'))
+        self.assertLess(fake.now - start, 31); self.assertEqual(fake.pauses, 0)
+
+    def test_long_repeated_status_is_bounded_and_outlives_io_step_limit(self):
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17')]
+        start = fake.now
+        hours = ut.MAX_IO_STEPS * ut.MIN_REMOVAL_POLL * 1.1        # longer than any step-count bound
+        # 100 status bytes/s, repeated for the whole wait; starts after the 256-byte window budget
+        fake.stream(start + 31, 0.02, b'\x41\x17', start + hours)
+        fake.scheduled.append((start + hours + 1, b'\x16'))
+        res, _ = monitor_run(fake)
+        self.assertEqual((res.outcome, res.reason), (ut.REMOVED, 'removal_observed'))
+        self.assertGreater(fake.now - start, hours)
+        self.assertLessEqual(len(res.evidence_codes), ut.MAX_STATUS_BYTES + ut.MONITOR_TAIL)
+        self.assertLessEqual(len(res.monitor_counts), 256)
+        counts = dict(res.monitor_counts)
+        self.assertEqual(counts[0x41], ut.MONITOR_COUNT_CAP)       # saturating, not growing
+        monitor_reads = [x for x in fake.read_times if x > start + 31]
+        self.assertLessEqual(max_reads_per_second(monitor_reads), 4)
+        self.assertEqual(fake.payload_bytes(), PAYLOAD)
+
+    def test_reads_are_paced_while_data_is_always_pending(self):
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17')]
+        start = fake.now
+        fake.stream(start + 31, 0.001, b'\x41', start + 200)      # far faster than the read cap
+        fake.scheduled.append((start + 200.5, b'\x16'))
+        res, _ = monitor_run(fake)
+        monitor_reads = [x for x in fake.read_times if x > start + 31]
+        self.assertGreater(len(monitor_reads), 100)
+        self.assertLessEqual(max_reads_per_second(monitor_reads), 4)
+        self.assertEqual(res.outcome, ut.REMOVED)
+
+    def test_stalled_clock_fails_closed(self):
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17')]
+        frozen = []
+
+        def freeze():
+            frozen.append(fake.now)
+            fake.wait = lambda fd, w, t: ut.TIMEOUT               # clock never advances again
+        fake.hooks.append((fake.now + 40, freeze))
+        res, _ = monitor_run(fake)
+        self.assertEqual((res.outcome, res.reason, res.lease_releasable), (ut.UNKNOWN, 'monitor_stalled', False))
+
+    def test_default_transport_keeps_bounded_contract(self):
+        fake = MonitorOs(); fake.after_payload = [(0.5, b'\x06'), (1.0, b'\x17'), (100.0, b'\x16')]
+        t = transport(fake); self.assertFalse(t.await_removal)
+        self.assertFalse(ut.BocaUsbTransport(profile(), os_adapter=FakeOs()).await_removal)
+        self.assertFalse(transport(FakeOs(), await_removal='yes').await_removal)    # literal True only
+        start = fake.now
+        with t.open_session() as s:
+            res = s.print_ticket(JOB, PAYLOAD, Intent(fake))
+        self.assertEqual((res.outcome, res.reason), (ut.PRESENTED, 'removal_not_observed'))
+        self.assertFalse(res.lease_releasable)
+        self.assertGreaterEqual(fake.now - start, 30); self.assertLess(fake.now - start, 31)
+        self.assertEqual((fake.pauses, res.monitor_counts), (0, ()))
+
+    def test_monitor_configuration_is_bounded_and_read_only(self):
+        with self.assertRaises(ValueError): monitor(FakeOs(), removal_poll_interval=0.1)   # > 4 reads/s
+        with self.assertRaises(ValueError): monitor(FakeOs(), removal_poll_interval=float('nan'))
+        with self.assertRaises(ValueError): monitor(FakeOs(), evidence_query_interval=2)   # would write
+        self.assertEqual(monitor(FakeOs()).removal_poll_interval, 0.25)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -169,9 +169,13 @@ def load_printer_profile(path):
 
 def build_bench_transport(profile_path):
     """Explicit --bench-print only. Returns (profile, transport). The transport constructor
-    opens nothing; a device is opened only when the worker starts a qualified job."""
+    opens nothing; a device is opened only when the worker starts a qualified job.
+    This qualified bench factory is the only place that selects the opt-in, read-only
+    removal monitor (await_removal=True): after exact printed/presented evidence the
+    session keeps reading until real removal, stop, disconnect or unknown evidence, so a
+    late-taken ticket still releases its own lease. It does not qualify the printer."""
     profile = load_printer_profile(profile_path)
-    return profile, ut.BocaUsbTransport(profile, enabled=True)
+    return profile, ut.BocaUsbTransport(profile, enabled=True, await_removal=True)
 
 
 # --- application --------------------------------------------------------------
