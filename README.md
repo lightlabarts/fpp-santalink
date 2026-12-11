@@ -94,3 +94,7 @@ Tests use fake transports/USB adapters and loopback HTTP. They do not open physi
 Passing automated tests is not physical acceptance. Read-only FPP 10.5 command/output capability was verified, but no live playback or BOCA test is represented as completed.
 
 License: GPL-3.0-or-later. See `LICENSE`.
+
+### FPP 10.5 lifecycle shell compatibility
+
+The lifecycle hooks run with Bash because FPP's own `scripts/common` uses Bash features, including process substitution. They load that legacy environment before applying their own strict error options. The install/upgrade remains disabled by default, and the start/stop hooks still operate only on this plugin's verified processes. A regression harness executes all five hooks against a Bash-specific common fixture; it opens no USB device or live FPP connection.
