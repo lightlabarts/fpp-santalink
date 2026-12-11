@@ -8,8 +8,8 @@ jobs:
     timeout-minutes: 10
     env:
       PYTHONDONTWRITEBYTECODE: '1'
-      SANTALINK_QA_DIR: ${{ runner.temp }}/santalink/qa
-      SANTALINK_ARTIFACT_DIR: ${{ runner.temp }}/santalink/artifacts
+      SANTALINK_QA_DIR: ${{ github.workspace }}/.santalink-test/qa
+      SANTALINK_ARTIFACT_DIR: ${{ github.workspace }}/.santalink-test/artifacts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Prepare isolated test directories

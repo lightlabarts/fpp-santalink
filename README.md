@@ -47,7 +47,7 @@ python3 pluginctl.py start --proof --media /home/fpp/media
 
 ## Native FPP playback
 
-`playbackctl.py --config <private playback.json>` is a **read-only plan**. Use `playback.example.json` as the field checklist. Actual playback requires explicit `--activate` plus enabled/display/silent-asset qualification flags.
+`playbackctl.py --config <private playback.json>` is a **read-only plan**. Use `playback.example.json` as the field checklist. Actual playback requires explicit `--activate --data <own private data>` plus enabled/display/silent-asset qualification flags. Its verified PID/lock allows update, pre-stop and uninstall to stop only this playback worker.
 
 The adapter uses native POST `Play Media` / `Stop Media Slot` commands in a dedicated background slot and explicit HDMI output. It requires exact media readback before later writes, refuses another owner's media, never changes global volume or playlists, and falls back only in its own slot. Stalled frames count as a failed stream. Recovery is debounced; an ambiguous command is never blindly repeated. Decode quality, connector ownership, glass latency and network-loss fallback must pass on the actual mailbox screen.
 
