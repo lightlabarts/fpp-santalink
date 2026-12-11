@@ -102,3 +102,6 @@ License: GPL-3.0-or-later. See `LICENSE`.
 ### FPP 10.5 lifecycle shell compatibility
 
 The lifecycle hooks run with Bash because FPP's own `scripts/common` uses Bash features, including process substitution. They load that legacy environment before applying their own strict error options. The install/upgrade remains disabled by default, and the start/stop hooks still operate only on this plugin's verified processes. A regression harness executes all five hooks against a Bash-specific common fixture; it opens no USB device or live FPP connection.
+
+### FPP uninstall caveat
+On the deployed FPP10.5, the normal `uninstall_plugin` wrapper deletes the plugin code directory even if the plugin hook returns nonzero. SantaLink retains its separate private queue/native-routing journal on refusal, but cannot stop that core wrapper. Do not use Uninstall as the fallback switch. Stop/reconcile owned playback first. If code was removed with unresolved routing, reinstall through normal Plugin Manager (which preserves existing private data), then run explicit reconciliation with the same private profile. Never delete the retained journal to clear an error. No FPP core file was changed.
