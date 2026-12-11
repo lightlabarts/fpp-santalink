@@ -1,0 +1,16 @@
+{
+  "device_path": null,
+  "vendor_id": null,
+  "product_id": null,
+  "serial": null,
+  "status_mode": null,
+  "status_mode_qualified": false,
+  "dpi": null,
+  "stock_width_mm": null,
+  "stock_length_mm": null,
+  "qualification_ref": null,
+  "allow_low_paper": false,
+  "operator_qualified": false,
+  "readback_qualified": false,
+  "presenter_qualified": false
+}

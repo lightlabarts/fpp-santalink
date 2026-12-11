@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.DS_Store
+*.sqlite*
+*.log
+.env*
+settings.json
+printer-profile.json
+playback.json
+PLUGIN-WORK-ORDER.md

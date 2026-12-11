@@ -1,0 +1,9 @@
+{
+  "stream_url": "http://127.0.0.1:3472/live.ts",
+  "fallback_media": "SantaLink-Welcome.mp4",
+  "slot": 2,
+  "video_output": "HDMI-A-1",
+  "enabled": false,
+  "display_takeover_qualified": false,
+  "silent_assets_verified": false
+}

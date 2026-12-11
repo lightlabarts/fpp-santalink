@@ -1,0 +1,81 @@
+{
+  "repoName": "fpp-santalink",
+  "name": "SantaLink Mailbox & BOCA",
+  "author": "Lights on Falcon / Light Lab Arts",
+  "description": "Experimental SantaLink mailbox queue, anonymous inputs, native FPP playback and explicitly qualified BOCA USB bench printing. Disabled by default; installation never enables hardware or changes Santa. Physical acceptance required.",
+  "homeURL": "https://github.com/lightlabarts/fpp-santalink",
+  "srcURL": "https://github.com/lightlabarts/fpp-santalink.git",
+  "bugURL": "https://github.com/lightlabarts/fpp-santalink/issues",
+  "allowUpdates": 1,
+  "releaseNotesStyle": "gitHistory",
+  "versions": [
+    {
+      "minFPPVersion": "10.5",
+      "maxFPPVersion": "10.99",
+      "branch": "main",
+      "sha": ""
+    }
+  ],
+  "dependencies": {
+    "packages": [
+      "python3"
+    ]
+  },
+  "privacy": {
+    "summary": "Off by default. Your local show server exchanges ticket artwork, anonymous arrivals and status. No camera, microphone or transcripts. Bench printing needs explicit qualification.",
+    "sends": [
+      {
+        "to": "http://your Lights on Falcon server on your network",
+        "what": "mailbox button and letter events, and ticket status",
+        "why": "so your show server can run the Santa experience",
+        "alwaysOn": false
+      }
+    ],
+    "collects": [
+      {
+        "what": "ticket artwork from your show server, which may show a visitor's name",
+        "about": "visitors",
+        "keptDays": 1,
+        "canDelete": true,
+        "where": "plugindata/fpp-santalink/"
+      },
+      {
+        "what": "mailbox button and letter-slot press times, without names",
+        "about": "visitors",
+        "keptDays": 1,
+        "canDelete": true,
+        "where": "plugindata/fpp-santalink/"
+      },
+      {
+        "what": "ticket IDs, fingerprints and status, kept so a ticket is never made twice",
+        "about": "household",
+        "keptDays": null,
+        "canDelete": false,
+        "where": "plugindata/fpp-santalink/"
+      }
+    ],
+    "sensors": [
+      {
+        "type": "gpio-input",
+        "stored": true
+      }
+    ],
+    "remoteAccess": "none",
+    "systemChanges": [
+      {
+        "kind": "service",
+        "what": "An opted-in own worker starts/stops with FPP; physical printing requires separate explicit bench activation."
+      },
+      {
+        "kind": "network",
+        "what": "Own worker listens on 127.0.0.1:3471 only. Authenticated fixed actions are available through FPP pages."
+      },
+      {
+        "kind": "core-settings",
+        "what": "Copies only its digest-identified silent SantaLink-Welcome.mp4 to media/videos; preserves unowned media."
+      }
+    ],
+    "closedCode": false,
+    "other": "Test release. FPP gateway actions use a private plugin token; browser controls use a same-origin nonce. No HTTP action enables a printer. USB profile identity and qualifications stay private. Printer fingerprints, states and unresolved leases survive payload purge and reinstall; uncertain uninstall retains evidence. No existing Santa, ElevenLabs, helper, playlist, pin binding or firmware changes."
+  }
+}

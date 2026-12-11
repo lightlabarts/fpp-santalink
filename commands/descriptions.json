@@ -1,0 +1,4 @@
+[
+ {"name":"SantaLink Button Arrival","script":"button.py","args":[]},
+ {"name":"SantaLink Letter Arrival","script":"letter.py","args":[]}
+]

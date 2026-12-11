@@ -1,0 +1,22 @@
+name: Validate plugin candidate
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      SANTALINK_QA_DIR: ${{ runner.temp }}/santalink/qa
+      SANTALINK_ARTIFACT_DIR: ${{ runner.temp }}/santalink/artifacts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prepare isolated test directories
+        run: mkdir -p "$SANTALINK_QA_DIR" "$SANTALINK_ARTIFACT_DIR"
+      - name: Run standard-library tests with fake devices only
+        run: python3 -m unittest discover -s tests -v
+      - name: Validate PHP syntax
+        run: find . -maxdepth 1 -name '*.php' -exec php -l '{}' \;
+      - name: Check fallback asset digest
+        run: python3 media_assets.py verify
