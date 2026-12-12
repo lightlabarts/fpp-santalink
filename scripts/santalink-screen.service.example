@@ -1,0 +1,20 @@
+# Explicit tonight-only service template; never enabled/installed by plugin hooks.
+[Unit]
+Description=SantaLink printer-free mailbox screen
+After=fppd.service network-online.target
+Requires=fppd.service
+[Service]
+Type=simple
+User=fpp
+Group=fpp
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /home/fpp/media/plugins/fpp-santalink/native_video.py --profile /home/fpp/media/plugindata/fpp-santalink/native-screen.json --data /home/fpp/media/plugindata/fpp-santalink --ffmpeg /usr/bin/ffmpeg --screen-only
+ExecStopPost=/usr/bin/python3 /home/fpp/media/plugins/fpp-santalink/native_video.py --profile /home/fpp/media/plugindata/fpp-santalink/native-screen.json --data /home/fpp/media/plugindata/fpp-santalink --ffmpeg /usr/bin/ffmpeg --reconcile
+KillSignal=SIGTERM
+TimeoutStopSec=150
+SendSIGKILL=no
+Restart=no
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/fpp/media/plugindata/fpp-santalink /dev/shm

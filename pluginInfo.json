@@ -83,7 +83,7 @@
       },
       {
         "kind": "core-settings",
-        "what": "Only an explicitly selected native-video session pauses the guarded mailbox Standby playlist, adds its own video input/HDMI group and changes five video-sink values. Cleanup removes owned entries, restores captured routing and restarts Standby with its prior repeat flag. No FPP daemon restart."
+        "what": "Only an explicitly selected native-video session pauses the guarded mailbox fallback playlist (original Standby or separately installed SantaLink welcome), adds its own video input/HDMI group and changes five video-sink values. Cleanup removes owned entries, restores captured routing and restarts the captured fallback with its prior repeat flag. No FPP daemon restart."
       },
       {
         "kind": "network",
@@ -91,6 +91,6 @@
       }
     ],
     "closedCode": false,
-    "other": "Test release. Fixed authenticated gateway actions cannot enable printing. Private USB profiles and qualified native-video activation are explicit. Issuance fingerprints and unresolved print leases survive purge/reinstall; uncertain uninstall retains evidence. Original UltraSkelly, ElevenLabs, microphone, helpers, GPIO bindings and firmware are unchanged. Only the guarded mailbox video is temporarily handed over during an explicit native session; its original playlist/media files are preserved."
+    "other": "Test release. Fixed authenticated gateway actions cannot enable printing. Private USB profiles and qualified native-video activation are explicit. Issuance fingerprints and unresolved print leases survive purge/reinstall; uncertain uninstall retains evidence. Original UltraSkelly, ElevenLabs, microphone, helpers, GPIO bindings and firmware are unchanged. Only the guarded mailbox video is temporarily handed over during an explicit native session; its original playlist/media files are preserved. Explicit screen-only sessions never mark display ready for physical printing; no printer is opened."
   }
 }

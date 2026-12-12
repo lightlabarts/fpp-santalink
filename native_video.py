@@ -110,6 +110,8 @@ class NativeVideoProfile:
     enabled: bool = False
     display_qualified: bool = False
     neutral_fallback_qualified: bool = False
+    fallback_playlist: str = EXPECTED_PLAYLIST
+    fallback_media: str = EXPECTED_SLOT1_MEDIA
 
     @classmethod
     def from_mapping(cls, data):
@@ -140,6 +142,8 @@ class NativeVideoProfile:
                 raise NativeVideoError('own_names_must_start_with_SantaLink')
         if _slug(self.source_name) == _slug(self.group_name):
             raise NativeVideoError('own_names_must_differ')
+        if (self.fallback_playlist, self.fallback_media) not in ((EXPECTED_PLAYLIST, EXPECTED_SLOT1_MEDIA), ('SantaLink-Tonight-20261211', 'SantaLink-Tonight-Welcome-20261211.mp4')):
+            raise NativeVideoError('fallback_pair_not_allowed')
         if self.connector != CONNECTOR:
             raise NativeVideoError('connector_must_be_HDMI-A-1')
         if (self.width, self.height) != (1280, 720) or type(self.framerate) is not int or not 1 <= self.framerate <= 30:
@@ -258,12 +262,12 @@ def _playlist(status):
     return cp.get('playlist') if isinstance(cp, dict) else None
 
 
-def original_problems(status):
+def original_problems(status, playlist=EXPECTED_PLAYLIST, media=EXPECTED_SLOT1_MEDIA):
     """Problems with the guarded original state: Standby playing on slot 1, slots 2-5 idle."""
     if not isinstance(status, dict) or not isinstance(status.get('current_playlist'), dict):
         return ['status_shape']
     p = []
-    if _playlist(status) != EXPECTED_PLAYLIST:
+    if _playlist(status) != playlist:
         p.append('original_playlist_mismatch')
     if status.get('status_name') != 'playing':
         p.append('original_not_playing')
@@ -273,7 +277,7 @@ def original_problems(status):
     if slots is None or any(i not in slots for i in range(1, 6)):
         p.append('slot_readback_missing')
     else:
-        if slots[1].get('status') != 'playing' or slots[1].get('mediaFilename') != EXPECTED_SLOT1_MEDIA:
+        if slots[1].get('status') != 'playing' or slots[1].get('mediaFilename') != media:
             p.append('slot1_media_mismatch')
         if any(slots[i].get('status') != 'idle' for i in range(2, 6)):
             p.append('foreign_slot_busy')
@@ -388,6 +392,8 @@ class NativeVideoController:
         except Exception:
             h = None
         if isinstance(h, dict):
+            if getattr(self, '_screen_only', False) and h.get('experienceMode') != 'screen':
+                return 'screen_mode_required'
             if h.get('encoderRunning') is False:
                 return 'encoder_stopped'
             if h.get('coordinatorFresh') is not True:
@@ -409,7 +415,7 @@ class NativeVideoController:
     def plan(self):
         report = {'mode': 'plan', 'writes_performed': False, 'physical_display_verified': False,
                   'proposed': {'source_type': 'urisrc', 'connector': self.profile.connector,
-                               'stream_slots': OWN_STREAM_SLOTS, 'stops_original_playlist': EXPECTED_PLAYLIST},
+                               'stream_slots': OWN_STREAM_SLOTS, 'stops_original_playlist': self.profile.fallback_playlist},
                   'activation_qualified': self.profile.activation_qualified,
                   'preview_validator_configured': self.validator is not None}
         try:
@@ -420,7 +426,7 @@ class NativeVideoController:
         except Exception:
             report.update(problems=['fpp_readback_unavailable'], ready_for_session=False)
             return report
-        problems = original_problems(snap['status']) + self._config_problems(snap)
+        problems = original_problems(snap['status'], self.profile.fallback_playlist, self.profile.fallback_media) + self._config_problems(snap)
         self._reset_health()
         report['stream_health_ok'] = self._health_tick() is None and self._frames is not None
         if not report['stream_health_ok']:
@@ -444,6 +450,9 @@ class NativeVideoController:
         if mode == 'bench':
             if type(bench_seconds) is not int or not 1 <= bench_seconds <= MAX_BENCH_SECONDS:
                 raise NativeVideoError('bench_seconds_1_to_60_required')
+        elif mode == 'screen':
+            if self.profile.enabled is not True:
+                raise NativeVideoError('screen_session_not_enabled')
         elif mode == 'activate':
             if activate is not True or not self.profile.activation_qualified:
                 raise NativeVideoError('activation_not_qualified')
@@ -454,6 +463,7 @@ class NativeVideoController:
         prev = self.load_state()
         if prev and prev.get('phase') != 'clean':
             raise NativeVideoError('unreconciled_previous_session')
+        self._screen_only = mode == 'screen'
         report = {'mode': mode, 'writes_performed': False, 'physical_display_verified': False}
         try:
             snap = self._read_all()
@@ -461,7 +471,7 @@ class NativeVideoController:
             return {**report, 'refused': [str(e)]}
         except Exception:
             return {**report, 'refused': ['fpp_readback_unavailable']}
-        problems = original_problems(snap['status']) + self._config_problems(snap)
+        problems = original_problems(snap['status'], self.profile.fallback_playlist, self.profile.fallback_media) + self._config_problems(snap)
         self._reset_health()
         if self._health_tick() is not None or self._frames is None:
             problems.append('stream_not_healthy')
@@ -474,7 +484,7 @@ class NativeVideoController:
         self._rx_latest = False
         self._hb_count = 0
         self.st = {'version': 1, 'session': secrets.token_hex(8), 'mode': mode, 'phase': 'preflight',
-                   'original': {'playlist': EXPECTED_PLAYLIST, 'repeat': snap['status']['repeat_mode'] == 1},
+                   'original': {'playlist': self.profile.fallback_playlist, 'media': self.profile.fallback_media, 'repeat': snap['status']['repeat_mode'] == 1},
                    'stopped_original': False, 'standby_start_sent': False,
                    'sources_preflight_fp': _fp(snap['sources']), 'groups_preflight_fp': _fp(snap['groups']),
                    'settings_before': snap['settings'], 'uncertain': [], 'notes': []}
@@ -513,7 +523,7 @@ class NativeVideoController:
 
     def _start_and_hold(self, mode, bench_seconds, should_stop):
         # Re-verify immediately before the only playlist command, then record intent first.
-        if original_problems(self._status()):
+        if original_problems(self._status(), self.profile.fallback_playlist, self.profile.fallback_media):
             raise NativeVideoError('precondition_changed')
         self.st.update(phase='stopping_original', stopped_original=True)
         self._save()
@@ -833,9 +843,9 @@ class NativeVideoController:
 
         def restored(s):
             slots = _slots(s) or {}
-            return (_playlist(s) == EXPECTED_PLAYLIST and s.get('status_name') == 'playing'
+            return (_playlist(s) == st['original']['playlist'] and s.get('status_name') == 'playing'
                     and s.get('repeat_mode') == want_repeat
-                    and slots.get(1, {}).get('mediaFilename') == EXPECTED_SLOT1_MEDIA)
+                    and slots.get(1, {}).get('mediaFilename') == st['original'].get('media', EXPECTED_SLOT1_MEDIA))
 
         if restored(status):
             st['original_restored'] = True
@@ -849,7 +859,7 @@ class NativeVideoController:
         st['standby_start_sent'] = True
         self._save()
         try:
-            self._cmd('Start Playlist', [EXPECTED_PLAYLIST, 'true' if st['original']['repeat'] else 'false', 'false', 'false'])
+            self._cmd('Start Playlist', [st['original']['playlist'], 'true' if st['original']['repeat'] else 'false', 'false', 'false'])
         except HttpFailure:
             pass
         if self._wait(restored, 10.0) is not None:
@@ -911,7 +921,7 @@ def _verified(pid, data):
     tail = args[index + 1:]
     return (index > 0 and tail.count('--data') == 1 and '--data' in tail[:-1]
             and tail[tail.index('--data') + 1] == str(data)
-            and sum(x in tail for x in ('--activate', '--bench-seconds', '--reconcile')) == 1)
+            and sum(x in tail for x in ('--activate', '--bench-seconds', '--reconcile', '--screen-only')) == 1)
 
 
 def _assert_clean_shutdown(data):
@@ -996,6 +1006,7 @@ def main(argv=None):
     g = ap.add_mutually_exclusive_group()
     g.add_argument('--bench-seconds', type=int)
     g.add_argument('--activate', action='store_true')
+    g.add_argument('--screen-only', action='store_true', help='persistent printer-free display; never qualifies physical display readiness')
     g.add_argument('--reconcile', action='store_true')
     g.add_argument('--stop', action='store_true')
     a = ap.parse_args(argv)
@@ -1009,7 +1020,7 @@ def main(argv=None):
     profile.validate()
     client = UrllibFppClient(a.base, health_url=profile.health_url)
     validator = FfmpegGrayValidator(a.ffmpeg) if a.ffmpeg else None
-    writes = a.bench_seconds is not None or a.activate or a.reconcile
+    writes = a.bench_seconds is not None or a.activate or a.reconcile or a.screen_only
     if writes and not a.data:
         ap.error('this mode needs an existing private --data directory')
     if writes and argv is None and (sys.argv[0] != str(HERE) or str(a.data) != str(a.data.resolve())):
@@ -1018,6 +1029,7 @@ def main(argv=None):
         new += ['--ffmpeg', a.ffmpeg] if a.ffmpeg else []
         new += ['--bench-seconds', str(a.bench_seconds)] if a.bench_seconds is not None else []
         new += ['--activate'] if a.activate else []
+        new += ['--screen-only'] if a.screen_only else []
         new += ['--reconcile'] if a.reconcile else []
         os.execv(sys.executable, [sys.executable] + new)
     ctl = NativeVideoController(profile, client, data_dir=a.data, preview_validator=validator)
@@ -1045,7 +1057,7 @@ def main(argv=None):
         # Only explicit write modes, only after the private data dir, lock and pid record are
         # validated, construct the real RAM heartbeat writer (it may create its own 0700 dir).
         try:
-            publisher = _load_video_health().HealthPublisher(str(a.data))
+            publisher = None if a.screen_only else _load_video_health().HealthPublisher(str(a.data))
         except Exception:
             publisher = None
             if a.activate:
@@ -1053,6 +1065,8 @@ def main(argv=None):
         ctl.health = publisher
         if a.reconcile:
             out = ctl.reconcile()
+        elif a.screen_only:
+            out = ctl.run(mode='screen', should_stop=lambda: bool(stopping))
         elif a.activate:
             out = ctl.run(mode='activate', activate=True, should_stop=lambda: bool(stopping))
         else:

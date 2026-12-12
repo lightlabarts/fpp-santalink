@@ -982,3 +982,55 @@ class StopOwnershipTests(unittest.TestCase):
         with patch.object(m,'_verified',return_value=False), patch.object(m.os,'kill') as kill:
             with self.assertRaisesRegex(m.NativeVideoError,'reconciliation_required'):m.stop_worker(self.data)
             kill.assert_not_called()
+
+class ScreenFpp(FakeFpp):
+    experience_mode = 'screen'
+    def get_health(self, url):
+        return {**super().get_health(url), 'experienceMode': self.experience_mode}
+    def post_json(self, path, body):
+        result=super().post_json(path, body)
+        if path == '/api/command/Start%20Playlist' and body[0]=='SantaLink-Tonight-20261211':
+            self.slot[1]={'slot':1,'status':'playing','mediaFilename':'SantaLink-Tonight-Welcome-20261211.mp4'}
+        return result
+
+class PrinterFreeNativeTests(Base):
+    def make_screen(self, **kw):
+        clock=Clock();fake=ScreenFpp(clock)
+        ctl=self.make(fake=fake,enabled=True,fallback_playlist='SantaLink-Tonight-20261211',fallback_media='SantaLink-Tonight-Welcome-20261211.mp4',**kw)
+        # Base.make supplies its own deterministic clock; share it with the fake.
+        fake.clock=self.clock
+        fake.playlist='SantaLink-Tonight-20261211';fake.slot[1]['mediaFilename']='SantaLink-Tonight-Welcome-20261211.mp4'
+        return ctl
+    def test_persistent_screen_never_qualifies_physical_and_restores_welcome(self):
+        ctl=self.make_screen();r=ctl.run(mode='screen',should_stop=lambda:self.clock()>1003)
+        self.assertEqual(r['phase'],'clean',r);self.assertTrue(r['standby_restored'])
+        self.assertFalse(r['display_heartbeat_qualified']);self.assertEqual(self.fake.playlist,'SantaLink-Tonight-20261211')
+        self.assertEqual(self.fake.slot[1]['mediaFilename'],'SantaLink-Tonight-Welcome-20261211.mp4')
+    def test_screen_refuses_wrong_server_mode_without_takeover(self):
+        ctl=self.make_screen();self.fake.experience_mode='physical'
+        r=ctl.run(mode='screen',should_stop=lambda:True)
+        self.assertFalse(r['writes_performed']);self.assertEqual(self.fake.writes(),[])
+    def test_arbitrary_fallback_pair_is_refused(self):
+        with self.assertRaisesRegex(m.NativeVideoError,'fallback_pair_not_allowed'):
+            m.NativeVideoProfile(stream_url=URL,fallback_playlist='Show',fallback_media='other.mp4').validate()
+    def test_screen_requires_explicit_enabled_profile(self):
+        ctl=self.make()
+        with self.assertRaisesRegex(m.NativeVideoError,'screen_session_not_enabled'):ctl.run(mode='screen')
+    def test_screen_source_outage_restores_welcome(self):
+        ctl=self.make_screen()
+        def stop():
+            if self.fake.own_group_present():self.fake.encoder=False
+            return False
+        r=ctl.run(mode='screen',should_stop=stop)
+        self.assertEqual(r['end_reason'],'encoder_stopped');self.assertEqual(r['phase'],'clean');self.assertTrue(r['standby_restored'])
+    def test_screen_with_all_optical_flags_never_qualifies_printer(self):
+        ctl=self.make_screen(display_qualified=True,neutral_fallback_qualified=True)
+        r=ctl.run(mode='screen',should_stop=lambda:self.clock()>1003)
+        self.assertFalse(r['display_heartbeat_qualified']);self.assertEqual(r['phase'],'clean')
+    def test_mode_switch_during_screen_session_restores_welcome(self):
+        ctl=self.make_screen()
+        def stop():
+            if self.fake.own_group_present():self.fake.experience_mode='physical'
+            return False
+        r=ctl.run(mode='screen',should_stop=stop)
+        self.assertEqual(r['end_reason'],'screen_mode_required');self.assertEqual(r['phase'],'clean');self.assertTrue(r['standby_restored'])
