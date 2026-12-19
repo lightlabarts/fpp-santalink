@@ -108,3 +108,13 @@ On the deployed FPP10.5, the normal `uninstall_plugin` wrapper deletes the plugi
 
 ## Explicit printer-free screen mode (rc4)
 `native_video.py --screen-only` is a separately selected persistent display session. It requires `enabled:true`, a server reporting `experienceMode:screen`, and the same actual content/health/owned-routing checks. It NEVER qualifies the physical-print readiness heartbeat, even if a separate operator profile was qualified earlier. The existing physical `--activate` qualification requirements are unchanged. Only two exact fallback pairs are permitted: original Standby and the separately installed tonight welcome. Cleanup returns to the captured pair; old journals default to original Standby. The example systemd service is NOT installed/enabled by plugin hooks, does not autostart, and uses explicit reconciliation after stopping/crashing. No Santa/voice/helper changes.
+
+## Festival presenter compatibility correction — isolated candidate
+
+This worker requires ticket-waiting (17H), then ticket-removed (16H) evidence.
+The Lemur-Z manual Rev C 11.10.26 pages46–47 documents S90 removal reporting,
+but no S91 removal report. Qualified S91 profiles are now refused before any
+device I/O (`profile_status_mode_no_removal`). S90 still needs the actual
+compatible presenter/exit-opto configuration and a real pickup test; its name
+alone never grants qualification. No status-mode or firmware command is sent
+by this correction, and no timeout releases an occupied or uncertain lease.

@@ -21,7 +21,7 @@ IFACE = USBDEV + '/1-1.3:1.0'
 
 def profile(**kw):
     base = dict(device_path='/dev/usb/lp0', vendor_id='f00d', product_id='beef', serial='FAKE-SERIAL-0001',
-                status_mode='s91', status_mode_qualified=True, dpi=203, stock_width_mm=80.0,
+                status_mode='s90', status_mode_qualified=True, dpi=203, stock_width_mm=80.0,
                 stock_length_mm=150.0, qualification_ref='fake-only')
     base.update(kw)
     return ut.PrinterProfile(**base)
@@ -161,6 +161,27 @@ def run(fake, payload=PAYLOAD, intent=None, **kw):
 
 
 class DisabledAndProfile(unittest.TestCase):
+    def test_200_dpi_profile_and_exact_nominal_raster_bounds(self):
+        profile(dpi=200, stock_width_mm=82.5, stock_length_mm=139.7).validate()
+        payload = encode_ticket(649, 1100, bytes(82 * 1100), dpi=200,
+                                stock_width_mm=82.5, stock_length_mm=139.7)
+        self.assertTrue(payload.endswith(b'<p>'))
+        for w, h in ((650, 1100), (649, 1101)):
+            with self.assertRaises(ValueError):
+                encode_ticket(w, h, bytes(((w + 7) // 8) * h), dpi=200,
+                              stock_width_mm=82.5, stock_length_mm=139.7)
+        for dpi in (200.0, '200', True):
+            with self.assertRaises(ut.ProfileError):
+                profile(dpi=dpi).validate()
+
+    def test_s91_cannot_be_qualified_for_presenter_removal(self):
+        fake = FakeOs()
+        bad = profile(status_mode='s91', status_mode_qualified=True)
+        with self.assertRaises(ut.ProfileError) as cm:
+            ut.BocaUsbTransport(bad, enabled=True, os_adapter=fake).open_session()
+        self.assertEqual(cm.exception.code, 'profile_status_mode_no_removal')
+        self.assertEqual(fake.calls, [])  # refuse before status queries or device open
+
     def test_disabled_by_default_never_touches_os(self):
         fake = FakeOs()
         t = ut.BocaUsbTransport(profile(), os_adapter=fake)

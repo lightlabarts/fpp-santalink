@@ -31,10 +31,10 @@ OTHER = encode_ticket(16, 8, b'\x55' * 16, dpi=203, stock_width_mm=80.0, stock_l
 SVG = (b'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" '
        b'viewBox="0 0 400 200"><rect width="400" height="200" fill="#c00"/></svg>')
 PROFILE = ut.PrinterProfile(device_path='/dev/usb/lp0', vendor_id='f00d', product_id='beef', serial='FAKE-SERIAL-0001',
-                            status_mode='s91', status_mode_qualified=True, dpi=203, stock_width_mm=80.0,
+                            status_mode='s90', status_mode_qualified=True, dpi=203, stock_width_mm=80.0,
                             stock_length_mm=150.0, qualification_ref='fake-only')
 PROFILE_JSON = dict(device_path='/dev/usb/lp0', vendor_id='f00d', product_id='beef', serial='FAKE-SERIAL-0001',
-                    status_mode='s91', status_mode_qualified=True, dpi=203, stock_width_mm=80.0, stock_length_mm=150.0,
+                    status_mode='s90', status_mode_qualified=True, dpi=203, stock_width_mm=80.0, stock_length_mm=150.0,
                     qualification_ref='fake-only', operator_qualified=True, readback_qualified=True, presenter_qualified=True)
 STATUS_KEYS = {'mode', 'real_printing', 'blocked', 'tickets', 'instance_id', 'display_ready', 'display_status'}
 

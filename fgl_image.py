@@ -27,7 +27,7 @@ def bitmap_to_bmp(width,height,packed_rows):
     return header+dib+palette+pixels
 
 def encode_ticket(width,height,packed_rows,*,dpi,stock_width_mm,stock_length_mm):
-    if dpi not in (203,300):raise ValueError('Require a qualified 203 or 300 dpi profile')
+    if dpi not in (200,203,300):raise ValueError('Require a qualified 200, 203 or 300 dpi profile')
     if not 50.8<=stock_width_mm<=82.5 or not 40<=stock_length_mm<=300:
         raise ValueError('Stock profile is outside supported candidate bounds')
     if width>int(stock_width_mm*dpi/25.4) or height>int(stock_length_mm*dpi/25.4):
