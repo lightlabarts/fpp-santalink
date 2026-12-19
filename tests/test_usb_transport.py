@@ -21,7 +21,7 @@ IFACE = USBDEV + '/1-1.3:1.0'
 
 def profile(**kw):
     base = dict(device_path='/dev/usb/lp0', vendor_id='f00d', product_id='beef', serial='FAKE-SERIAL-0001',
-                status_mode='s91', status_mode_qualified=True, dpi=203, stock_width_mm=80.0,
+                status_mode='s90', status_mode_qualified=True, dpi=203, stock_width_mm=80.0,
                 stock_length_mm=150.0, qualification_ref='fake-only')
     base.update(kw)
     return ut.PrinterProfile(**base)
@@ -161,6 +161,14 @@ def run(fake, payload=PAYLOAD, intent=None, **kw):
 
 
 class DisabledAndProfile(unittest.TestCase):
+    def test_s91_cannot_be_qualified_for_presenter_removal(self):
+        fake = FakeOs()
+        bad = profile(status_mode='s91', status_mode_qualified=True)
+        with self.assertRaises(ut.ProfileError) as cm:
+            ut.BocaUsbTransport(bad, enabled=True, os_adapter=fake).open_session()
+        self.assertEqual(cm.exception.code, 'profile_status_mode_no_removal')
+        self.assertEqual(fake.calls, [])  # refuse before status queries or device open
+
     def test_disabled_by_default_never_touches_os(self):
         fake = FakeOs()
         t = ut.BocaUsbTransport(profile(), os_adapter=fake)

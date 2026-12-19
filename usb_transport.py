@@ -10,7 +10,7 @@ exact printer, firmware, presenter option, cable/hub and kernel.
 Manufacturer facts used (BOCA FGL46 rev16.7 June 2025 pp11-12, 41; Lemur-Z RevC pp4-5):
   * Ticket = '<SP0,0><bmp><G{count}>' + exactly {count} BMP bytes + '<p>'
     (produced by fgl_image.encode_ticket; validated again here, never built here).
-  * '<S92>' requests solicited status. The configured s90/s91 mode is operator
+  * '<S92>' requests solicited status. The compatible S90 mode is operator
     state: this module never sends <S90>/<S91>, never sends legacy <S1>, and a
     reply may arrive seconds later.
   * 0x41 good, 0x0F low paper, 0x06 printed ACK, 0x17 ticket waiting,
@@ -20,7 +20,7 @@ Manufacturer facts used (BOCA FGL46 rev16.7 June 2025 pp11-12, 41; Lemur-Z RevC 
 
 API (actual):
     profile = PrinterProfile(device_path='/dev/usb/lp0', vendor_id='xxxx',
-        product_id='xxxx', serial='...', status_mode='s91', status_mode_qualified=True,
+        product_id='xxxx', serial='...', status_mode='s90', status_mode_qualified=True,
         dpi=203, stock_width_mm=80.0, stock_length_mm=150.0, qualification_ref='bench-id')
     transport = BocaUsbTransport(profile, enabled=True)    # the constructor opens nothing
     with transport.open_session() as session:              # identity check, open, flock
@@ -158,7 +158,7 @@ class PrinterProfile:
     vendor_id: str | None = None          # 4 lowercase hex, as in sysfs idVendor
     product_id: str | None = None         # 4 lowercase hex, as in sysfs idProduct
     serial: str | None = field(default=None, repr=False)
-    status_mode: str | None = None        # 's90' or 's91': the printer's configured mode
+    status_mode: str | None = None        # 's90' only: S91 cannot report the required removal evidence
     status_mode_qualified: bool = False   # the operator bench-verified that mode with <S92>
     dpi: int | None = None
     stock_width_mm: float | None = None
@@ -176,6 +176,10 @@ class PrinterProfile:
             raise ProfileError('profile_serial')
         if self.status_mode not in ('s90', 's91') or self.status_mode_qualified is not True:
             raise ProfileError('profile_status_mode_unqualified')
+        # Lemur-Z Rev C 11.10.26 pp46-47: S91 never reports 16H removed.
+        # This transport requires 17H -> 16H; accepting S91 would strand the lease.
+        if self.status_mode != 's90':
+            raise ProfileError('profile_status_mode_no_removal')
         if type(self.dpi) is not int or self.dpi not in (203, 300):
             raise ProfileError('profile_dpi')
         for v in (self.stock_width_mm, self.stock_length_mm):
