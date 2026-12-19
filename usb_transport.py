@@ -180,7 +180,7 @@ class PrinterProfile:
         # This transport requires 17H -> 16H; accepting S91 would strand the lease.
         if self.status_mode != 's90':
             raise ProfileError('profile_status_mode_no_removal')
-        if type(self.dpi) is not int or self.dpi not in (203, 300):
+        if type(self.dpi) is not int or self.dpi not in (200, 203, 300):
             raise ProfileError('profile_dpi')
         for v in (self.stock_width_mm, self.stock_length_mm):
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
